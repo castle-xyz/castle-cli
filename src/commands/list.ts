@@ -74,7 +74,9 @@ export async function fetchDecksPaged(
     if (Number.isNaN(oldest)) break;
     let anchorIndex = page.length - 1;
     while (anchorIndex >= 0 && timeOf(page[anchorIndex]) === oldest) anchorIndex--;
-    // The oldest millisecond fills the page: resume after the page's last deck.
+    // The oldest millisecond fills the page: resume after the page's last deck. Known
+    // residual, accepted: if that deck is edited or removed before the next page, the
+    // server falls back to lastModifiedBefore alone and the rest of the tie is skipped.
     if (anchorIndex < 0) anchorIndex = page.length - 1;
     const anchor = page[anchorIndex];
     if (!anchor?.deckId || Number.isNaN(timeOf(anchor))) break;
