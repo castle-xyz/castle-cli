@@ -23,21 +23,18 @@ export function normalizeLimit(limit: number | undefined): number {
   return limit;
 }
 
-export type FetchPage = (options: { limit: number; lastModifiedBefore?: string }) => Promise<any[]>;
+export type FetchPage = (options: {
+  limit: number;
+  lastModifiedBefore?: string;
+  beforeDeckId?: string;
+}) => Promise<any[]>;
 
-function oldestTime(page: any[]): number | undefined {
-  let oldest: number | undefined;
-  for (const deck of page) {
-    const time = deck?.lastModified ? Date.parse(deck.lastModified) : NaN;
-    if (Number.isNaN(time)) continue;
-    if (oldest === undefined || time < oldest) oldest = time;
-  }
-  return oldest;
-}
-
-// Walks decksForUser (recent_edited, newest first) a page at a time with
-// lastModifiedBefore until `limit` decks are collected, a page comes back short,
-// or a page adds nothing new.
+// Walks decksForUser (recent_edited, newest first, ties in a fixed deckId order) a
+// page at a time until `limit` decks are collected, a page comes back short, or a
+// page adds nothing new. Each later page resumes after the previous page's last deck:
+// its lastModified as lastModifiedBefore and its deckId as beforeDeckId, so decks
+// sharing a timestamp are neither skipped nor repeated. If that deck was edited or
+// removed in between, the server falls back to lastModifiedBefore alone.
 export async function fetchDecksPaged(
   fetchPage: FetchPage,
   limit: number,
@@ -47,17 +44,14 @@ export async function fetchDecksPaged(
   const pauseMs = options.pauseMs ?? PAGE_PAUSE_MS;
   const decks: any[] = [];
   const seen = new Set<string>();
-  let cursor: string | undefined;
+  let cursor: { lastModifiedBefore: string; beforeDeckId: string } | undefined;
 
   while (decks.length < limit) {
     if (cursor !== undefined && pauseMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, pauseMs));
     }
-    // The first page asks for no more than needed. Later pages ask for a full page:
-    // repeats from the boundary millisecond are dropped, so a smaller request could
-    // come back all repeats.
-    const requested = cursor === undefined ? Math.min(pageSize, limit) : pageSize;
-    const page = (await fetchPage({ limit: requested, lastModifiedBefore: cursor })) || [];
+    const requested = Math.min(pageSize, limit - decks.length);
+    const page = (await fetchPage({ limit: requested, ...cursor })) || [];
 
     let added = 0;
     for (const deck of page) {
@@ -69,20 +63,20 @@ export async function fetchDecksPaged(
       added++;
     }
 
-    if (page.length < requested) break;
-    // The server returns decks with lastModified strictly before the cursor, and
-    // lastModified comes back at millisecond precision (stored finer). Asking for
-    // "before the oldest timestamp + 1 ms" re-fetches the decks that share the oldest
-    // millisecond instead of skipping them; the repeats are dropped by deckId above.
-    const oldest = oldestTime(page);
-    if (oldest === undefined) break;
-    const overlap = new Date(oldest + 1).toISOString();
-    if (added === 0 && overlap !== cursor) break;
-    // A full page whose overlap cursor equals the current one is stuck inside one
-    // millisecond (whether or not it added decks): step past that millisecond.
-    const next = overlap === cursor ? new Date(oldest).toISOString() : overlap;
-    if (cursor !== undefined && Date.parse(next) >= Date.parse(cursor)) break;
-    cursor = next;
+    if (page.length < requested || added === 0) break;
+    const last = page[page.length - 1];
+    const lastModifiedBefore = last?.lastModified;
+    const beforeDeckId = last?.deckId;
+    if (typeof lastModifiedBefore !== 'string' || Number.isNaN(Date.parse(lastModifiedBefore))) break;
+    if (!beforeDeckId) break;
+    if (
+      cursor !== undefined &&
+      cursor.lastModifiedBefore === lastModifiedBefore &&
+      cursor.beforeDeckId === beforeDeckId
+    ) {
+      break;
+    }
+    cursor = { lastModifiedBefore, beforeDeckId: String(beforeDeckId) };
   }
 
   return decks;

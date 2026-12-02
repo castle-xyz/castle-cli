@@ -12,17 +12,30 @@ function makeDecks(count: number, times?: (i: number) => number) {
   }));
 }
 
-// Mirrors decksForUser with filter recent_edited: ordered by lastModified desc,
-// lastModifiedBefore is a strict `<`, and the server caps limit at 100.
-function fakeServer(decks: { deckId: string; lastModified: string }[]) {
-  const calls: { limit: number; lastModifiedBefore?: string }[] = [];
-  const fetchPage: FetchPage = async ({ limit, lastModifiedBefore }) => {
-    calls.push({ limit, lastModifiedBefore });
+// Mirrors decksForUser with filter recent_edited: ordered by (lastModified, deckId)
+// desc and limit capped at 100. With beforeDeckId naming a deck that still has the
+// cursor's timestamp, the page resumes right after that deck; otherwise
+// lastModifiedBefore alone is a strict `<`.
+type Row = { deckId: string; lastModified: string };
+const newestFirst = (a: Row, b: Row) =>
+  Date.parse(b.lastModified) - Date.parse(a.lastModified) ||
+  (a.deckId < b.deckId ? 1 : a.deckId > b.deckId ? -1 : 0);
+
+function fakeServer(decks: Row[]) {
+  const calls: { limit: number; lastModifiedBefore?: string; beforeDeckId?: string }[] = [];
+  const fetchPage: FetchPage = async ({ limit, lastModifiedBefore, beforeDeckId }) => {
+    calls.push({ limit, lastModifiedBefore, beforeDeckId });
     assert.ok(limit <= 100, `requested ${limit} decks in one call`);
-    const sorted = [...decks].sort((a, b) => Date.parse(b.lastModified) - Date.parse(a.lastModified));
-    const filtered = lastModifiedBefore
-      ? sorted.filter((d) => Date.parse(d.lastModified) < Date.parse(lastModifiedBefore))
-      : sorted;
+    const sorted = [...decks].sort(newestFirst);
+    let filtered = sorted;
+    if (lastModifiedBefore) {
+      const cursorMs = Date.parse(lastModifiedBefore);
+      const anchor = beforeDeckId ? sorted.find((d) => d.deckId === beforeDeckId) : undefined;
+      filtered =
+        anchor && Date.parse(anchor.lastModified) === cursorMs
+          ? sorted.filter((d) => newestFirst(anchor, d) < 0)
+          : sorted.filter((d) => Date.parse(d.lastModified) < cursorMs);
+    }
     return filtered.slice(0, limit);
   };
   return { fetchPage, calls };
@@ -58,7 +71,7 @@ test('stops at --limit without an extra request', async () => {
   const smaller = fakeServer(all);
   const first = await fetchDecksPaged(smaller.fetchPage, 20, { pauseMs: 0 });
   assert.equal(first.length, 20);
-  assert.deepEqual(smaller.calls, [{ limit: 20, lastModifiedBefore: undefined }]);
+  assert.deepEqual(smaller.calls, [{ limit: 20, lastModifiedBefore: undefined, beforeDeckId: undefined }]);
 
   const partial = fakeServer(all);
   const some = await fetchDecksPaged(partial.fetchPage, 250, { pauseMs: 0 });
@@ -75,27 +88,47 @@ test('decks sharing the boundary millisecond are not skipped or repeated', async
   assert.equal(new Set(ids(decks)).size, 230);
 });
 
-test('a page that makes no progress stops the loop', async () => {
-  // 150 decks in one millisecond: the cursor cannot page inside it.
-  const all = makeDecks(150, () => BASE);
-  const server = fakeServer(all);
-  const decks = await fetchDecksPaged(server.fetchPage, 1000, { pauseMs: 0 });
-  assert.equal(decks.length, 100);
-  assert.equal(server.calls.length, 3);
-});
-
-test('a full page in one millisecond steps past it to the older decks', async () => {
-  // 120 decks in one millisecond, then 30 older ones: the 20 that do not fit in a
-  // page of that millisecond are unreachable, but the older decks still list.
+test('a tie across a page break resumes after the last deck with beforeDeckId', async () => {
+  // Ten newer decks, 250 in one millisecond, 30 older: page breaks at 100 and 200
+  // fall inside the tie.
   const all = [
-    ...makeDecks(120, () => BASE),
+    ...makeDecks(10, (i) => BASE + 10 - i).map((d) => ({ ...d, deckId: `new-${d.deckId}` })),
+    ...makeDecks(250, () => BASE).map((d) => ({ ...d, deckId: `tie-${String(d.deckId).padStart(8, '0')}` })),
     ...makeDecks(30, (i) => BASE - 10 - i).map((d) => ({ ...d, deckId: `old-${d.deckId}` })),
   ];
   const server = fakeServer(all);
   const decks = await fetchDecksPaged(server.fetchPage, 1000, { pauseMs: 0 });
-  assert.equal(decks.length, 130);
-  assert.equal(new Set(ids(decks)).size, 130);
-  assert.equal(decks.filter((d) => d.deckId.startsWith('old-')).length, 30);
+  assert.deepEqual(ids(decks), ids([...all].sort(newestFirst)));
+  assert.equal(server.calls.length, 3);
+  assert.deepEqual(server.calls[0], { limit: 100, lastModifiedBefore: undefined, beforeDeckId: undefined });
+  for (let i = 1; i < server.calls.length; i++) {
+    const previousLast = decks[i * 100 - 1];
+    assert.deepEqual(server.calls[i], {
+      limit: 100,
+      lastModifiedBefore: previousLast.lastModified,
+      beforeDeckId: previousLast.deckId,
+    });
+  }
+});
+
+test('a cursor deck edited between pages falls back without looping', async () => {
+  const all = makeDecks(250);
+  const server = fakeServer(all);
+  let calls = 0;
+  const decks = await fetchDecksPaged(
+    async (page) => {
+      calls++;
+      const rows = await server.fetchPage(page);
+      // After page 1 is served, its last deck is edited to the top of the list.
+      if (calls === 1) all[99] = { ...all[99], lastModified: new Date(BASE + 1000).toISOString() };
+      return rows;
+    },
+    1000,
+    { pauseMs: 0 }
+  );
+  assert.equal(decks.length, 250);
+  assert.equal(new Set(ids(decks)).size, 250);
+  assert.equal(calls, 3);
 });
 
 test('a server that ignores the cursor cannot loop', async () => {
@@ -110,22 +143,7 @@ test('a server that ignores the cursor cannot loop', async () => {
     { pauseMs: 0 }
   );
   assert.equal(decks.length, 100);
-  assert.equal(calls, 3);
-});
-
-test('a saturated millisecond that still adds a deck steps past it', async () => {
-  // One newer deck, 100 in one millisecond, two older: page 2 adds the 100th tied
-  // deck but cannot move the cursor, so the walk must still step past.
-  const all = [
-    { deckId: 'newest', lastModified: new Date(BASE + 5).toISOString() },
-    ...makeDecks(100, () => BASE),
-    { deckId: 'old-1', lastModified: new Date(BASE - 10).toISOString() },
-    { deckId: 'old-2', lastModified: new Date(BASE - 11).toISOString() },
-  ];
-  const server = fakeServer(all);
-  const decks = await fetchDecksPaged(server.fetchPage, 1000, { pauseMs: 0 });
-  assert.equal(decks.length, 103);
-  assert.equal(new Set(ids(decks)).size, 103);
+  assert.equal(calls, 2);
 });
 
 test('a page with no usable timestamps stops the loop', async () => {

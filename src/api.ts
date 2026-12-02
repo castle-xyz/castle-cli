@@ -135,11 +135,11 @@ export async function card(cardId: string) {
 
 export async function decksForUser(
   userId: string,
-  options: { limit?: number; lastModifiedBefore?: string } = {}
+  options: { limit?: number; lastModifiedBefore?: string; beforeDeckId?: string } = {}
 ) {
   const response = await API(
-    `query($userId: ID!, $limit: Int, $lastModifiedBefore: Datetime) {
-      decksForUser(userId: $userId, limit: $limit, lastModifiedBefore: $lastModifiedBefore, filter: recent_edited) {
+    `query($userId: ID!, $limit: Int, $lastModifiedBefore: Datetime, $beforeDeckId: ID) {
+      decksForUser(userId: $userId, limit: $limit, lastModifiedBefore: $lastModifiedBefore, beforeDeckId: $beforeDeckId, filter: recent_edited) {
         deckId
         title
         visibility
@@ -160,7 +160,12 @@ export async function decksForUser(
         }
       }
     }`,
-    { userId, limit: options.limit, lastModifiedBefore: options.lastModifiedBefore }
+    {
+      userId,
+      limit: options.limit,
+      lastModifiedBefore: options.lastModifiedBefore,
+      beforeDeckId: options.beforeDeckId,
+    }
   );
   handleAPIError(response);
   return response.data.decksForUser;
