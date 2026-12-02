@@ -25,18 +25,14 @@ export function normalizeLimit(limit: number | undefined): number {
 
 export type FetchPage = (options: { limit: number; lastModifiedBefore?: string }) => Promise<any[]>;
 
-// The cursor for the next page. The server returns decks with lastModified strictly
-// before it, and lastModified comes back at millisecond precision, so asking for
-// "before the oldest timestamp + 1 ms" re-fetches any decks that share the oldest
-// millisecond instead of skipping them; the caller drops the repeats by deckId.
-function nextCursor(page: any[]): string | undefined {
+function oldestTime(page: any[]): number | undefined {
   let oldest: number | undefined;
   for (const deck of page) {
     const time = deck?.lastModified ? Date.parse(deck.lastModified) : NaN;
     if (Number.isNaN(time)) continue;
     if (oldest === undefined || time < oldest) oldest = time;
   }
-  return oldest === undefined ? undefined : new Date(oldest + 1).toISOString();
+  return oldest;
 }
 
 // Walks decksForUser (recent_edited, newest first) a page at a time with
@@ -74,10 +70,23 @@ export async function fetchDecksPaged(
     }
 
     if (page.length < requested) break;
-    if (added === 0) break;
-
-    const next = nextCursor(page);
-    if (next === undefined || next === cursor) break;
+    // The server returns decks with lastModified strictly before the cursor, and
+    // lastModified comes back at millisecond precision (stored finer). Asking for
+    // "before the oldest timestamp + 1 ms" re-fetches the decks that share the oldest
+    // millisecond instead of skipping them; the repeats are dropped by deckId above.
+    // If a whole page sits in that one millisecond nothing new comes back, so step
+    // past it to reach older decks rather than stopping there.
+    const oldest = oldestTime(page);
+    if (oldest === undefined) break;
+    let next: string;
+    if (added > 0) {
+      next = new Date(oldest + 1).toISOString();
+    } else if (cursor === new Date(oldest + 1).toISOString()) {
+      next = new Date(oldest).toISOString();
+    } else {
+      break;
+    }
+    if (cursor !== undefined && Date.parse(next) >= Date.parse(cursor)) break;
     cursor = next;
   }
 

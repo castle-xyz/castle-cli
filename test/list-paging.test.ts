@@ -76,12 +76,26 @@ test('decks sharing the boundary millisecond are not skipped or repeated', async
 });
 
 test('a page that makes no progress stops the loop', async () => {
-  // 150 decks in one millisecond: the cursor cannot move past them.
+  // 150 decks in one millisecond: the cursor cannot page inside it.
   const all = makeDecks(150, () => BASE);
   const server = fakeServer(all);
   const decks = await fetchDecksPaged(server.fetchPage, 1000, { pauseMs: 0 });
   assert.equal(decks.length, 100);
-  assert.equal(server.calls.length, 2);
+  assert.equal(server.calls.length, 3);
+});
+
+test('a full page in one millisecond steps past it to the older decks', async () => {
+  // 120 decks in one millisecond, then 30 older ones: the 20 that do not fit in a
+  // page of that millisecond are unreachable, but the older decks still list.
+  const all = [
+    ...makeDecks(120, () => BASE),
+    ...makeDecks(30, (i) => BASE - 10 - i).map((d) => ({ ...d, deckId: `old-${d.deckId}` })),
+  ];
+  const server = fakeServer(all);
+  const decks = await fetchDecksPaged(server.fetchPage, 1000, { pauseMs: 0 });
+  assert.equal(decks.length, 130);
+  assert.equal(new Set(ids(decks)).size, 130);
+  assert.equal(decks.filter((d) => d.deckId.startsWith('old-')).length, 30);
 });
 
 test('a server that ignores the cursor cannot loop', async () => {
@@ -96,7 +110,7 @@ test('a server that ignores the cursor cannot loop', async () => {
     { pauseMs: 0 }
   );
   assert.equal(decks.length, 100);
-  assert.equal(calls, 2);
+  assert.equal(calls, 3);
 });
 
 test('a page with no usable timestamps stops the loop', async () => {
