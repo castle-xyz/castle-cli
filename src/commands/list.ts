@@ -74,18 +74,13 @@ export async function fetchDecksPaged(
     // lastModified comes back at millisecond precision (stored finer). Asking for
     // "before the oldest timestamp + 1 ms" re-fetches the decks that share the oldest
     // millisecond instead of skipping them; the repeats are dropped by deckId above.
-    // If a whole page sits in that one millisecond nothing new comes back, so step
-    // past it to reach older decks rather than stopping there.
     const oldest = oldestTime(page);
     if (oldest === undefined) break;
-    let next: string;
-    if (added > 0) {
-      next = new Date(oldest + 1).toISOString();
-    } else if (cursor === new Date(oldest + 1).toISOString()) {
-      next = new Date(oldest).toISOString();
-    } else {
-      break;
-    }
+    const overlap = new Date(oldest + 1).toISOString();
+    if (added === 0 && overlap !== cursor) break;
+    // A full page whose overlap cursor equals the current one is stuck inside one
+    // millisecond (whether or not it added decks): step past that millisecond.
+    const next = overlap === cursor ? new Date(oldest).toISOString() : overlap;
     if (cursor !== undefined && Date.parse(next) >= Date.parse(cursor)) break;
     cursor = next;
   }

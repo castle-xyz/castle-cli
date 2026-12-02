@@ -113,6 +113,21 @@ test('a server that ignores the cursor cannot loop', async () => {
   assert.equal(calls, 3);
 });
 
+test('a saturated millisecond that still adds a deck steps past it', async () => {
+  // One newer deck, 100 in one millisecond, two older: page 2 adds the 100th tied
+  // deck but cannot move the cursor, so the walk must still step past.
+  const all = [
+    { deckId: 'newest', lastModified: new Date(BASE + 5).toISOString() },
+    ...makeDecks(100, () => BASE),
+    { deckId: 'old-1', lastModified: new Date(BASE - 10).toISOString() },
+    { deckId: 'old-2', lastModified: new Date(BASE - 11).toISOString() },
+  ];
+  const server = fakeServer(all);
+  const decks = await fetchDecksPaged(server.fetchPage, 1000, { pauseMs: 0 });
+  assert.equal(decks.length, 103);
+  assert.equal(new Set(ids(decks)).size, 103);
+});
+
 test('a page with no usable timestamps stops the loop', async () => {
   const all = Array.from({ length: 100 }, (_, i) => ({ deckId: `deck-${i}`, lastModified: null }));
   let calls = 0;
