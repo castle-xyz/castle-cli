@@ -6,13 +6,82 @@ interface ListOptions {
 }
 
 const DEFAULT_LIMIT = 20;
+export const MAX_LIMIT = 1000;
+export const PAGE_SIZE = 100;
+const PAGE_PAUSE_MS = 250;
 
-function normalizeLimit(limit: number | undefined): number {
+export function normalizeLimit(limit: number | undefined): number {
   if (limit === undefined || Number.isNaN(limit)) return DEFAULT_LIMIT;
   if (!Number.isInteger(limit) || limit <= 0) {
     throw new Error('--limit must be a positive integer');
   }
+  if (limit > MAX_LIMIT) {
+    throw new Error(
+      `--limit can be at most ${MAX_LIMIT}. To open a deck you already know, use: castle get-deck <deck-id>`
+    );
+  }
   return limit;
+}
+
+export type FetchPage = (options: { limit: number; lastModifiedBefore?: string }) => Promise<any[]>;
+
+// The cursor for the next page. The server returns decks with lastModified strictly
+// before it, and lastModified comes back at millisecond precision, so asking for
+// "before the oldest timestamp + 1 ms" re-fetches any decks that share the oldest
+// millisecond instead of skipping them; the caller drops the repeats by deckId.
+function nextCursor(page: any[]): string | undefined {
+  let oldest: number | undefined;
+  for (const deck of page) {
+    const time = deck?.lastModified ? Date.parse(deck.lastModified) : NaN;
+    if (Number.isNaN(time)) continue;
+    if (oldest === undefined || time < oldest) oldest = time;
+  }
+  return oldest === undefined ? undefined : new Date(oldest + 1).toISOString();
+}
+
+// Walks decksForUser (recent_edited, newest first) a page at a time with
+// lastModifiedBefore until `limit` decks are collected, a page comes back short,
+// or a page adds nothing new.
+export async function fetchDecksPaged(
+  fetchPage: FetchPage,
+  limit: number,
+  options: { pageSize?: number; pauseMs?: number } = {}
+): Promise<any[]> {
+  const pageSize = options.pageSize ?? PAGE_SIZE;
+  const pauseMs = options.pauseMs ?? PAGE_PAUSE_MS;
+  const decks: any[] = [];
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+
+  while (decks.length < limit) {
+    if (cursor !== undefined && pauseMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, pauseMs));
+    }
+    // The first page asks for no more than needed. Later pages ask for a full page:
+    // repeats from the boundary millisecond are dropped, so a smaller request could
+    // come back all repeats.
+    const requested = cursor === undefined ? Math.min(pageSize, limit) : pageSize;
+    const page = (await fetchPage({ limit: requested, lastModifiedBefore: cursor })) || [];
+
+    let added = 0;
+    for (const deck of page) {
+      if (decks.length >= limit) break;
+      const id = deck?.deckId;
+      if (id && seen.has(id)) continue;
+      if (id) seen.add(id);
+      decks.push(deck);
+      added++;
+    }
+
+    if (page.length < requested) break;
+    if (added === 0) break;
+
+    const next = nextCursor(page);
+    if (next === undefined || next === cursor) break;
+    cursor = next;
+  }
+
+  return decks;
 }
 
 function pluralize(count: number, singular: string, plural = `${singular}s`): string {
@@ -70,7 +139,9 @@ function printText(decks: ReturnType<typeof toListedDeck>[]): void {
 
 export async function listDecks(userId: string, options: ListOptions = {}): Promise<void> {
   const limit = normalizeLimit(options.limit);
-  const decks = (await API.decksForUser(userId, { limit })).map(toListedDeck);
+  const decks = (
+    await fetchDecksPaged((page) => API.decksForUser(userId, page), limit)
+  ).map(toListedDeck);
 
   if (options.json) {
     console.log(JSON.stringify({ decks }, null, 2));

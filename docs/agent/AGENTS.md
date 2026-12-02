@@ -70,10 +70,12 @@ castle add-card [dir] --title "Card 2"     # add a card
 castle remove-card <card-id> [dir] --force # remove a card
 castle save-deck [dir]                     # save local deck to Castle
 castle get-deck <deck-id> [dir]            # get existing deck
-castle list                                # recent decks
+castle list                                # recent decks (--limit up to 1000)
 ```
 
 `serve` listens on `127.0.0.1` by default. Use `--lan` or `--host <addr>` only when the user asks to open the preview from another device. `serve` chooses an available port. Use `status` or `<deck-dir>/.castle/serve.json`; do not guess ports.
+
+`castle list` shows the most recently edited decks. To work on a deck whose id you have (from the user, a link, or `deck.json`), run `castle get-deck <deck-id>`; do not raise `--limit` or re-run `list` to search for a deck.
 
 `edit`, `restart`, `logs`, `status`, and `screenshot` target the active serve/app socket. Pass no deck path or `--deck` to those commands. Local `serve` marks file changes dirty; run `castle restart` when a batch of edits is complete.
 

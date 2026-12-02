@@ -148,7 +148,7 @@ Card options:
   --force                Required for remove-card
 
 List options:
-  --limit                Number of decks to show (default: 20)
+  --limit                Number of decks to show (default: 20, at most 1000)
   --json                 Print machine-readable JSON
 
 Global options:
