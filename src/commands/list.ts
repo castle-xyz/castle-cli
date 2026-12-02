@@ -31,10 +31,13 @@ export type FetchPage = (options: {
 
 // Walks decksForUser (recent_edited, newest first, ties in a fixed deckId order) a
 // page at a time until `limit` decks are collected, a page comes back short, or a
-// page adds nothing new. Each later page resumes after the previous page's last deck:
-// its lastModified as lastModifiedBefore and its deckId as beforeDeckId, so decks
-// sharing a timestamp are neither skipped nor repeated. If that deck was edited or
-// removed in between, the server falls back to lastModifiedBefore alone.
+// page adds nothing new. A later page resumes after an anchor deck: its lastModified
+// as lastModifiedBefore and its deckId as beforeDeckId. The anchor is the last deck
+// newer than the page's oldest millisecond, so the next page re-reads that whole
+// millisecond (repeats are dropped by deckId). If the anchor was edited or removed in
+// between, the server falls back to lastModifiedBefore alone, which still covers the
+// oldest millisecond. Only when one millisecond fills the whole page is the anchor the
+// page's last deck, the one case a concurrent edit to it can skip its tied decks.
 export async function fetchDecksPaged(
   fetchPage: FetchPage,
   limit: number,
@@ -45,12 +48,13 @@ export async function fetchDecksPaged(
   const decks: any[] = [];
   const seen = new Set<string>();
   let cursor: { lastModifiedBefore: string; beforeDeckId: string } | undefined;
+  let repeats = 0;
 
   while (decks.length < limit) {
     if (cursor !== undefined && pauseMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, pauseMs));
     }
-    const requested = Math.min(pageSize, limit - decks.length);
+    const requested = Math.min(pageSize, limit - decks.length + repeats);
     const page = (await fetchPage({ limit: requested, ...cursor })) || [];
 
     let added = 0;
@@ -64,19 +68,26 @@ export async function fetchDecksPaged(
     }
 
     if (page.length < requested || added === 0) break;
-    const last = page[page.length - 1];
-    const lastModifiedBefore = last?.lastModified;
-    const beforeDeckId = last?.deckId;
-    if (typeof lastModifiedBefore !== 'string' || Number.isNaN(Date.parse(lastModifiedBefore))) break;
-    if (!beforeDeckId) break;
+    const timeOf = (deck: any) =>
+      typeof deck?.lastModified === 'string' ? Date.parse(deck.lastModified) : NaN;
+    const oldest = timeOf(page[page.length - 1]);
+    if (Number.isNaN(oldest)) break;
+    let anchorIndex = page.length - 1;
+    while (anchorIndex >= 0 && timeOf(page[anchorIndex]) === oldest) anchorIndex--;
+    // The oldest millisecond fills the page: resume after the page's last deck.
+    if (anchorIndex < 0) anchorIndex = page.length - 1;
+    const anchor = page[anchorIndex];
+    if (!anchor?.deckId || Number.isNaN(timeOf(anchor))) break;
+    const next = { lastModifiedBefore: anchor.lastModified, beforeDeckId: String(anchor.deckId) };
     if (
       cursor !== undefined &&
-      cursor.lastModifiedBefore === lastModifiedBefore &&
-      cursor.beforeDeckId === beforeDeckId
+      cursor.lastModifiedBefore === next.lastModifiedBefore &&
+      cursor.beforeDeckId === next.beforeDeckId
     ) {
       break;
     }
-    cursor = { lastModifiedBefore, beforeDeckId: String(beforeDeckId) };
+    cursor = next;
+    repeats = page.length - 1 - anchorIndex;
   }
 
   return decks;

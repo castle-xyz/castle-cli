@@ -88,7 +88,7 @@ test('decks sharing the boundary millisecond are not skipped or repeated', async
   assert.equal(new Set(ids(decks)).size, 230);
 });
 
-test('a tie across a page break resumes after the last deck with beforeDeckId', async () => {
+test('a tie across a page break resumes inside it with beforeDeckId', async () => {
   // Ten newer decks, 250 in one millisecond, 30 older: page breaks at 100 and 200
   // fall inside the tie.
   const all = [
@@ -99,15 +99,12 @@ test('a tie across a page break resumes after the last deck with beforeDeckId', 
   const server = fakeServer(all);
   const decks = await fetchDecksPaged(server.fetchPage, 1000, { pauseMs: 0 });
   assert.deepEqual(ids(decks), ids([...all].sort(newestFirst)));
-  assert.equal(server.calls.length, 3);
   assert.deepEqual(server.calls[0], { limit: 100, lastModifiedBefore: undefined, beforeDeckId: undefined });
-  for (let i = 1; i < server.calls.length; i++) {
-    const previousLast = decks[i * 100 - 1];
-    assert.deepEqual(server.calls[i], {
-      limit: 100,
-      lastModifiedBefore: previousLast.lastModified,
-      beforeDeckId: previousLast.deckId,
-    });
+  // Every later page names an anchor deck the walk has already listed.
+  for (const call of server.calls.slice(1)) {
+    const anchor = decks.find((d) => d.deckId === call.beforeDeckId);
+    assert.ok(anchor, `cursor ${call.beforeDeckId} was not listed`);
+    assert.equal(call.lastModifiedBefore, anchor.lastModified);
   }
 });
 
@@ -129,6 +126,38 @@ test('a cursor deck edited between pages falls back without looping', async () =
   assert.equal(decks.length, 250);
   assert.equal(new Set(ids(decks)).size, 250);
   assert.equal(calls, 3);
+});
+
+test('a cursor deck edited between pages does not skip decks tied with the boundary', async () => {
+  // Page 1 ends on the first of two decks sharing a millisecond; the deck before it
+  // (the anchor) and the boundary deck are both edited before page 2.
+  const all = [
+    ...makeDecks(99),
+    { deckId: 'tie-b', lastModified: new Date(BASE - 99).toISOString() },
+    { deckId: 'tie-a', lastModified: new Date(BASE - 99).toISOString() },
+    ...makeDecks(20, (i) => BASE - 200 - i).map((d) => ({ ...d, deckId: `old-${d.deckId}` })),
+  ];
+  const server = fakeServer(all);
+  let calls = 0;
+  const decks = await fetchDecksPaged(
+    async (page) => {
+      calls++;
+      const rows = await server.fetchPage(page);
+      if (calls === 1) {
+        assert.equal(rows[rows.length - 1].deckId, 'tie-b');
+        for (const id of ['deck-98', 'tie-b']) {
+          const i = all.findIndex((d) => d.deckId === id);
+          all[i] = { ...all[i], lastModified: new Date(BASE + 1000).toISOString() };
+        }
+      }
+      return rows;
+    },
+    1000,
+    { pauseMs: 0 }
+  );
+  assert.ok(ids(decks).includes('tie-a'), 'tie-a was skipped');
+  assert.equal(decks.length, 121);
+  assert.equal(new Set(ids(decks)).size, 121);
 });
 
 test('a server that ignores the cursor cannot loop', async () => {
